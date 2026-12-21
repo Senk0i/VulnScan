@@ -230,4 +230,8 @@ MongoDB, Samba, Unbound and more (`vulnscan/products.py`). With nmap, anything n
 
 ## License
 
-[MIT](LICENSE). Use it only on networks and devices you are authorized to test.
+[MIT](LICENSE): free to use, modify and share, **as long as you give credit**. Keep the copyright notice
+(`Copyright (c) 2026 Senk0i`) in copies or substantial parts of the code, and please link back to
+https://github.com/Senk0i/VulnScan if you build on it.
+
+Use it only on networks and devices you are authorized to test.

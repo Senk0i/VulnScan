@@ -227,3 +227,7 @@ MongoDB, Samba, Unbound and more (`vulnscan/products.py`). With nmap, anything n
 - **Version-based matching:** a CVE match means "this version is in the affected range", not "exploitable here".
 - **Threat detection is heuristic:** a hit is a lead to investigate, not proof; a clean result isn't a guarantee.
 - TCP only (UDP is used for discovery, not port scanning). Devices that are asleep won't appear.
+
+## License
+
+[MIT](LICENSE). Use it only on networks and devices you are authorized to test.

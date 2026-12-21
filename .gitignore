@@ -1,0 +1,36 @@
+# --- personal data: never commit ---
+# scan/audit reports describe your network, devices and installed software
+reports/
+*-report.html
+audit*.html
+audit*.json
+scan-*.html
+scan-*.json
+# portable runner data: cache, reports, GUI settings (holds your NVD API key), custom IOCs
+VulnScan-data/
+gui-settings.json
+custom-iocs.txt
+.env
+*.key
+# scan history database (every device, MAC and port seen on your networks)
+history.db
+*.db
+*.sqlite*
+# Markdown reports written next to the project
+scan-*.md
+home-*.md
+
+# --- build output ---
+dist/
+.build/
+build/
+*.spec
+
+# --- Python / editor ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vscode/
+.idea/
+.claude/

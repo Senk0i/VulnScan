@@ -56,7 +56,7 @@ def snapshot(hosts: list[HostResult]) -> dict:
         snap[h.ip] = {
             "mac": h.mac, "vendor": h.vendor, "name": h.names[0] if h.names else None,
             "os": h.os.name if h.os and h.os.family != "Unknown" else None,
-            "ports": {str(p.port): {"service": p.service, "software": [sw.label() for sw in p.software],
+            "ports": {(str(p.port) if p.protocol == "tcp" else f"{p.port}/{p.protocol}"): {"service": p.service, "software": [sw.label() for sw in p.software],
                                     "cert": p.cert} for p in h.ports},
             "findings": sorted({f"{r.severity}|{r.title}" + (f" (port {r.port})" if r.port else "")
                                 for r in h.all_risks() if r.severity != "INFO"}),
@@ -70,10 +70,14 @@ def _label(ip: str, s: dict) -> str:
 
 
 def diff(old: dict, new: dict, old_ports: list[int], new_ports: list[int],
-         versions: bool = True, findings: bool = True) -> list[Change]:
-    """versions / findings: False when one of the two scans didn't check them (e.g. a quick sweep)."""
+         versions: bool = True, findings: bool = True, udp: bool = False) -> list[Change]:
+    """versions / findings / udp: False when one of the two scans didn't check them (e.g. a quick sweep)."""
     out: list[Change] = []
     common_ports = set(old_ports) & set(new_ports)
+
+    def compared(port: str) -> bool:     # was this port checked by both scans?
+        return udp if "/" in port else int(port) in common_ports
+
     for ip, n in new.items():
         o = old.get(ip)
         if o is None:
@@ -86,7 +90,7 @@ def diff(old: dict, new: dict, old_ports: list[int], new_ports: list[int],
         for port, pn in n["ports"].items():
             po = o["ports"].get(port)
             if po is None:
-                if int(port) in common_ports:
+                if compared(port):
                     what = ", ".join(pn["software"]) or pn["service"]
                     out.append(Change("port-opened", "HIGH", ip, f"{_label(ip, n)}: port {port} opened ({what})"))
                 continue
@@ -99,7 +103,7 @@ def diff(old: dict, new: dict, old_ports: list[int], new_ports: list[int],
                 out.append(Change("cert", "MEDIUM", ip, f"{ip}:{port} TLS certificate changed (was {po['cert'][:70]}; "
                                                          f"now {pn['cert'][:70]})"))
         for port in o["ports"]:
-            if port not in n["ports"] and int(port) in common_ports:
+            if port not in n["ports"] and compared(port):
                 out.append(Change("port-closed", "INFO", ip, f"{_label(ip, n)}: port {port} closed"))
         if not findings:
             continue
@@ -116,7 +120,8 @@ def diff(old: dict, new: dict, old_ports: list[int], new_ports: list[int],
     return sorted(out, key=lambda c: (order[c.severity], c.ip))
 
 
-def record(targets: list[str], template: str, ports_spec: str, hosts: list[HostResult], summary: dict) -> dict:
+def record(targets: list[str], template: str, ports_spec: str, hosts: list[HostResult], summary: dict,
+           udp: bool = False) -> dict:
     """Store this scan and compare with the previous scan of the same target.
 
     Returns {"previous": iso time or None, "changes": [Change dicts]}."""
@@ -131,7 +136,8 @@ def record(targets: list[str], template: str, ports_spec: str, hosts: list[HostR
         row = con.execute("SELECT started, ports, snapshot, template FROM scans WHERE target = ? ORDER BY id DESC LIMIT 1",
                           (key,)).fetchone()
         con.execute("INSERT INTO scans(started, target, template, ports, summary, snapshot) VALUES (?,?,?,?,?,?)",
-                    (now, key, template, ports_spec, json.dumps(summary), json.dumps(snap)))
+                    (now, key, template, (ports_spec or "") + ("+udp" if udp else ""), json.dumps(summary),
+                     json.dumps(snap)))
     con.close()
     if not row:
         return {"previous": None, "changes": []}
@@ -139,9 +145,11 @@ def record(targets: list[str], template: str, ports_spec: str, hosts: list[HostR
     from . import templates
     a, b = templates.get(prev_tpl), templates.get(template)
     try:
-        changes = diff(json.loads(prev_snap), snap, parse_ports(prev_ports), parse_ports(ports_spec),
-                       versions=a.fingerprint and b.fingerprint, findings=a.risks and b.risks)
-    except (ValueError, KeyError):
+        prev_udp = (prev_ports or "").endswith("+udp")
+        prev_ports = (prev_ports or "").removesuffix("+udp")
+        changes = diff(json.loads(prev_snap), snap, parse_ports(prev_ports or a.ports), parse_ports(ports_spec or b.ports),
+                       versions=a.fingerprint and b.fingerprint, findings=a.risks and b.risks, udp=udp and prev_udp)
+    except (ValueError, KeyError, TypeError, AttributeError):
         changes = []
     return {"previous": prev_time, "changes": [c.to_dict() for c in changes]}
 

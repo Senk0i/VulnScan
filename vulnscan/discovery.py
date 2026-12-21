@@ -63,7 +63,9 @@ def load_vendors(offline: bool = False) -> dict[int, dict[str, str]]:
         return _VENDORS
     table: dict[int, dict[str, str]] = {24: {}, 28: {}, 36: {}}
     try:
-        text = fetch_text(MANUF_URL, offline=offline)
+        text = fetch_text(MANUF_URL, offline=offline,
+                          validate=lambda t: sum(1 for ln in t.splitlines()[:5000]
+                                                 if re.match(r"[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}", ln)) > 1000)
     except FetchError:
         text = ""
     for line in text.splitlines():

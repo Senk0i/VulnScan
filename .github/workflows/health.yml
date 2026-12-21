@@ -1,0 +1,81 @@
+# Weekly canary: tests every live data source VulnScan depends on (NVD, CISA KEV, EPSS, endoflife.date,
+# GitHub, Wireshark OUI list, threat feeds). If one breaks or changes its format, this opens a GitHub
+# issue - which GitHub emails to the repo owner - and closes it again once the source works.
+name: Data source health check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"        # every Monday 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: write                # to keep this schedule enabled (see the last step)
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Offline unit tests
+        id: tests
+        continue-on-error: true
+        run: python -m unittest discover -s tests
+
+      - name: Live data sources (vulnscan --doctor)
+        id: doctor
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          # one retry after a pause, so a short outage doesn't open an issue
+          python -m vulnscan --doctor --no-color | tee doctor.txt || { sleep 600; python -m vulnscan --doctor --no-color | tee doctor.txt; }
+
+      - name: Open or update an issue on failure
+        if: steps.doctor.outcome == 'failure' || steps.tests.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          gh label create health-check --color D93F0B --description "Automated data source health check" --force
+          {
+            echo "The weekly health check failed (tests: ${{ steps.tests.outcome }}, data sources: ${{ steps.doctor.outcome }})."
+            echo
+            echo "VulnScan keeps working with its saved data and shows a warning in every report, but results"
+            echo "may miss new CVEs until this is fixed. Run: $RUN_URL"
+            echo
+            echo '```'
+            cat doctor.txt 2>/dev/null || echo "(no doctor output)"
+            echo '```'
+          } > body.md
+          num=$(gh issue list --label health-check --state open --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file body.md
+          else
+            gh issue create --title "Health check: a data source is failing" --label health-check --body-file body.md
+          fi
+          exit 1
+
+      - name: Close the issue once everything works again
+        if: steps.doctor.outcome == 'success' && steps.tests.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for num in $(gh issue list --label health-check --state open --json number --jq '.[].number'); do
+            gh issue close "$num" --comment "All data sources pass again ($(date -u +%F))."
+          done
+
+      # GitHub pauses scheduled workflows in repositories with no activity for 60 days.
+      # Re-enabling through the API keeps this weekly check running without commits.
+      - name: Keep this schedule enabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/health.yml/enable" || true

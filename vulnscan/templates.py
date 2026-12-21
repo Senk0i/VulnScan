@@ -20,6 +20,7 @@ class Template:
     discovery: bool = True
     risks: bool = True       # risky-service + C2 / malware checks
     os: bool = True
+    udp: bool = True         # targeted UDP checks (DNS, SNMP, NTP, IPMI, TFTP, memcached)
     engine: str = "auto"     # auto | native | nmap
 
     def to_dict(self) -> dict:
@@ -30,14 +31,14 @@ TEMPLATES: list[Template] = [
     Template("discovery", "Host discovery",
              "Lists every device on the network (maker, name, likely type) without scanning ports. "
              "Use it to see what's connected.",
-             "~15 s", "none", fingerprint=False, cve=False, risks=False, engine="native"),
+             "~15 s", "none", fingerprint=False, cve=False, risks=False, udp=False, engine="native"),
     Template("quick", "Quick port sweep",
              "Fast sweep of ~60 common ports showing what's open, plus device discovery. No version or CVE "
              "lookups - good for a first look.",
-             "~30 s", "top", fingerprint=False, cve=False, risks=False, engine="native"),
+             "~30 s", "top", fingerprint=False, cve=False, risks=False, udp=False, engine="native"),
     Template("basic", "Basic network scan",
-             "The recommended default: common ports, service versions, outdated software, CVEs, risky "
-             "services, threat indicators and OS detection.",
+             "The recommended default: common ports, service versions, outdated software, CVEs with exploit "
+             "likelihood, risky services (incl. SNMP/DNS/NTP/IPMI over UDP), threat indicators and OS detection.",
              "1-3 min", "top"),
     Template("threat", "Threat hunt / C2 sweep",
              "Looks for signs of compromise: C2 team servers, backdoor shells, open proxies, ADB, IRC/miner "

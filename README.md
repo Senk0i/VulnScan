@@ -4,8 +4,9 @@ A network and device security scanner in the spirit of nmap and Nessus. For ever
 it answers the questions a raw port list doesn't:
 
 - **Is this version outdated or end-of-life?** It checks live release data: `LATEST`, `OUTDATED -> x.y.z`, `EOL`.
-- **Which CVEs affect it?** NVD lookups for that exact product/version, ranked by CVSS, with CISA
-  **Known Exploited Vulnerabilities** (and ransomware use) flagged.
+- **Which CVEs affect it, and which matter?** NVD lookups for that exact product/version, with CISA
+  **Known Exploited Vulnerabilities** (and ransomware use) and **EPSS** exploit-likelihood scores, ranked so
+  the CVEs attackers actually use come first.
 - **Is it set up dangerously?** Open proxies, VNC without a password, Telnet, unauthenticated Redis/Docker, expired TLS...
 - **Does anything look compromised?** C2 team servers, backdoor shells, proxy botnets, hosts on threat-intel blocklists.
 - **What changed since last time?** New devices, newly opened ports, changed versions and certificates.
@@ -15,7 +16,27 @@ fingerprint database); otherwise a built-in asyncio scanner grabs banners and se
 
 > Only scan networks and devices you own or have written permission to test.
 
-**Current version: 1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
+**Current version: 1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
+
+## Always up to date, even unmaintained
+
+Nothing about vulnerabilities is hard-coded. Every scan pulls the current data itself: new CVEs from the NVD,
+the CISA KEV catalog, EPSS scores, latest releases from endoflife.date and GitHub, and threat-intel feeds
+(cached for 6 to 24 hours). A CVE published yesterday shows up in today's scan without an update to VulnScan.
+
+No tool that depends on outside services can promise it will never break. VulnScan is built to fail safely
+and loudly instead:
+
+- **Retries and fallbacks:** downloads are retried with backoff. CISA KEV falls back to CISA's GitHub mirror
+  and endoflife.date falls back to its v1 API. A revoked NVD key falls back to anonymous access.
+- **Last good copy:** an answer that doesn't look like the expected data never replaces the saved copy.
+  When a source is down or has moved, the last good data is used.
+- **Never silent:** reports and the GUI show a *Data warnings* box naming any source that was stale or
+  unreachable and how old the data is. A failing scan stage is skipped and reported; the scan carries on.
+- **`vulnscan --doctor`:** tests every source live and checks that its answers still parse.
+- **Weekly canary:** a scheduled GitHub Action runs the tests and the doctor. If a source breaks or changes
+  format, it opens an issue (GitHub emails you) and closes it once the source recovers. CI tests every push
+  on Windows, Linux and macOS for Python 3.10 to 3.14. Pushing a `v*` tag builds and publishes the release.
 
 ## Quick start
 
@@ -166,6 +187,11 @@ Each check is one harmless handshake: nothing is relayed, written or brute-force
 | Anonymous FTP, MongoDB / Memcached reachable, expired TLS cert, TLS 1.0/1.1, UPnP port mapping on the router | Medium |
 | Plain FTP, RDP / databases reachable, cert expiring within 30 days, email address broadcast in a device name | Low |
 
+**UDP checks** (Basic, Threat and Full templates, about 3 s for a whole /24): one standard read-only query
+per service. They cover SNMP default communities `public` / `private` (High), IPMI / BMC reachable (High),
+open DNS resolvers on public IPs, NTP `monlist` / mode 6, memcached over UDP, TFTP, and DNS server versions
+(`version.bind`, which are then version- and CVE-checked). Use `--no-udp` to skip them.
+
 ## Browser GUI
 
 `py -m vulnscan.web` (or `Start VulnScan.bat`) opens http://127.0.0.1:8765. **Network scan**: enter a
@@ -184,7 +210,8 @@ Host header, so other computers and websites can't drive it.
 | `-p top\|c2\|all\|22,80,8000-8100` | ports (mix freely: `top,c2,9999`); overrides the template |
 | `--engine auto\|native\|nmap` | `auto` uses nmap if installed |
 | `-t 1.5` / `-c 400` | connect timeout and parallel connections |
-| `--no-cve` / `--no-os` / `--no-discovery` / `--no-risks` / `--no-intel` / `--no-history` | turn parts off |
+| `--no-cve` / `--no-os` / `--no-discovery` / `--no-risks` / `--no-udp` / `--no-intel` / `--no-history` | turn parts off |
+| `--doctor` | test every online data source and exit |
 | `--offline` | cached data only |
 | `--nvd-key KEY` | NVD API key (or env `NVD_API_KEY`) |
 | `--json` / `--html` / `--md FILE` | save reports |
@@ -204,8 +231,9 @@ Scan results describe your network, so they stay on your machine:
 - The NVD key, scan history, reports, GUI settings and custom IOCs live in `~/.cache/vulnscan` or
   `VulnScan-data/`, and `.gitignore` excludes them (plus `reports/`, `*.db`, build output).
 - Email addresses that devices broadcast in their names are masked (`j***@example.com`) in every report.
-- The only outbound requests are to public data sources: NVD, CISA KEV, endoflife.date, GitHub releases,
-  the Wireshark OUI list and the threat-intel feeds. Scan targets and results are never uploaded.
+- The only outbound requests are to public data sources: NVD, CISA KEV, FIRST EPSS (CVE IDs only),
+  endoflife.date, GitHub releases, the Wireshark OUI list and the threat-intel feeds. Scan targets and
+  results are never uploaded.
 
 ## How it works
 
@@ -213,7 +241,7 @@ Scan results describe your network, so they stay on your machine:
 2. **Fingerprint:** banners, HTTP(S) headers, protocol probes (Redis, Memcached, MySQL...), TLS certificates.
 3. **Assess:** risky-service and C2 checks, threat-intel lookups, OS / device-type guess.
 4. **Analyze:** release data from [endoflife.date](https://endoflife.date) and GitHub; NVD 2.0 CVEs by CPE
-   (version ranges), cross-checked against CISA KEV.
+   (version ranges), cross-checked against CISA KEV and scored with FIRST EPSS.
 5. **Compare and report:** diff against the last scan, then console / HTML / JSON / Markdown.
 
 Supported products for version + CVE checks include OpenSSH, Dropbear, Apache, nginx, IIS, lighttpd, Tomcat,
@@ -226,7 +254,10 @@ MongoDB, Samba, Unbound and more (`vulnscan/products.py`). With nmap, anything n
   with a note. Confirm them with the distro's security tracker.
 - **Version-based matching:** a CVE match means "this version is in the affected range", not "exploitable here".
 - **Threat detection is heuristic:** a hit is a lead to investigate, not proof; a clean result isn't a guarantee.
-- TCP only (UDP is used for discovery, not port scanning). Devices that are asleep won't appear.
+- TCP port scanning plus targeted UDP checks (not a full UDP port scan). Devices that are asleep won't appear.
+- GitHub pauses scheduled workflows in repositories with no activity for 60 days. The health check
+  re-enables itself through the API to prevent that. If GitHub ever emails that it was disabled anyway,
+  one click on **Enable workflow** in the Actions tab restarts it.
 
 ## License
 

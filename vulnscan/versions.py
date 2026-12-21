@@ -20,6 +20,25 @@ def vkey(version: str) -> tuple:
     return tuple(key)
 
 
+def _valid_v0(d) -> bool:
+    return isinstance(d, list) and bool(d) and all(isinstance(c, dict) and "cycle" in c for c in d)
+
+
+def _valid_v1(d) -> bool:
+    return isinstance(d, dict) and isinstance((d.get("result") or {}).get("releases"), list)
+
+
+def v1_to_v0(d: dict) -> list[dict]:
+    """endoflife.date API v1 ({"result": {"releases": [...]}}) -> the v0 list format used here."""
+    out = []
+    for r in d["result"]["releases"]:
+        latest = r.get("latest") or {}
+        eol = r.get("eolFrom") or bool(r.get("isEol"))
+        out.append({"cycle": r.get("name"), "eol": eol, "latest": latest.get("name"),
+                    "lts": bool(r.get("isLts")), "releaseDate": r.get("releaseDate")})
+    return out
+
+
 def _eol_reached(value) -> tuple[bool, str | None]:
     if value is True:
         return True, None
@@ -46,16 +65,27 @@ class VersionChecker:
         self._memo: dict[str, object] = {}
 
     def _endoflife(self, slug: str):
-        url = f"https://endoflife.date/api/{slug}.json"
-        if url not in self._memo:
-            self._memo[url] = fetch_json(url, ttl=86400, offline=self.offline)
-        return self._memo[url]
+        """Release cycles in the classic v0 format. Falls back to the v1 API if v0 breaks or disappears."""
+        key = f"eol:{slug}"
+        if key not in self._memo:
+            try:
+                self._memo[key] = fetch_json(f"https://endoflife.date/api/{slug}.json", ttl=86400,
+                                             offline=self.offline, validate=_valid_v0)
+            except FetchError as e:
+                try:
+                    v1 = fetch_json(f"https://endoflife.date/api/v1/products/{slug}", ttl=86400,
+                                    offline=self.offline, validate=_valid_v1)
+                except FetchError:
+                    raise e from None
+                self._memo[key] = v1_to_v0(v1)
+        return self._memo[key]
 
     def _github_latest(self, repo: str, tag_re: str, fmt: str) -> str | None:
         url = f"https://api.github.com/repos/{repo}/tags?per_page=100"
         if url not in self._memo:
             headers = {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"} if os.environ.get("GITHUB_TOKEN") else None
-            self._memo[url] = fetch_json(url, ttl=86400, headers=headers, offline=self.offline)
+            self._memo[url] = fetch_json(url, ttl=86400, headers=headers, offline=self.offline,
+                                         validate=lambda d: isinstance(d, list) and all(isinstance(t, dict) for t in d))
         versions = []
         for tag in self._memo[url]:
             m = re.match(tag_re, tag.get("name", ""))
@@ -86,13 +116,15 @@ class VersionChecker:
     def _feed_latest(self, feed: str) -> str | None:
         if feed == "chrome":
             url = "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions"
-            data = self._memo.get(url) or fetch_json(url, ttl=21600, offline=self.offline)
+            data = self._memo.get(url) or fetch_json(url, ttl=21600, offline=self.offline,
+                                                     validate=lambda d: isinstance(d, dict) and bool(d.get("versions")))
             self._memo[url] = data
-            vs = [v["version"] for v in data.get("versions", [])]
+            vs = [v["version"] for v in data.get("versions", []) if isinstance(v, dict) and v.get("version")]
             return max(vs, key=vkey) if vs else None
         if feed == "edge":
             url = "https://edgeupdates.microsoft.com/api/products"
-            data = self._memo.get(url) or fetch_json(url, ttl=21600, offline=self.offline)
+            data = self._memo.get(url) or fetch_json(url, ttl=21600, offline=self.offline,
+                                                     validate=lambda d: isinstance(d, list) and bool(d))
             self._memo[url] = data
             for prod in data:
                 if prod.get("Product") == "Stable":
@@ -103,7 +135,8 @@ class VersionChecker:
             repo = feed.split(":", 1)[1]
             url = f"https://api.github.com/repos/{repo}/releases/latest"
             headers = {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"} if os.environ.get("GITHUB_TOKEN") else None
-            data = self._memo.get(url) or fetch_json(url, ttl=86400, headers=headers, offline=self.offline)
+            data = self._memo.get(url) or fetch_json(url, ttl=86400, headers=headers, offline=self.offline,
+                                                     validate=lambda d: isinstance(d, dict) and "tag_name" in d)
             self._memo[url] = data
             m = re.search(r"\d+(?:\.\d+)+", data.get("tag_name", "").replace("_", "."))
             return m.group(0) if m else None
@@ -134,6 +167,9 @@ class VersionChecker:
         except FetchError as e:
             sw.status = UNKNOWN
             sw.notes.append(f"Latest-version lookup failed: {e}")
+        except (KeyError, TypeError, ValueError, AttributeError) as e:   # data source changed shape
+            sw.status = UNKNOWN
+            sw.notes.append(f"Latest-version data had an unexpected format ({type(e).__name__}); skipped.")
 
     def _check_simple(self, sw: Software, latest: str | None, source: str) -> None:
         if not latest:

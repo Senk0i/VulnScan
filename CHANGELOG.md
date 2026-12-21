@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.2.0 (2026-12-20)
+
+Self-maintaining release: VulnScan keeps finding new CVEs on its own, and degrades gracefully (with a
+visible warning) instead of breaking when a data source goes down or changes.
+
+### Added
+- **EPSS exploit-prediction scores** (FIRST.org, no key) on every CVE: the chance it gets exploited in the
+  next 30 days. CVEs are ranked known-exploited (KEV) first, then likely-to-be-exploited, then by CVSS, and
+  the "Fix first" list flags software with CVEs at 10%+ EPSS.
+- **Targeted UDP checks** in the Basic, Threat and Full templates (~3 s for a whole /24): SNMP default
+  communities `public` / `private`, open DNS resolvers and DNS server versions, NTP monlist / mode 6,
+  exposed IPMI (BMC), TFTP and memcached over UDP. `--no-udp` to skip. Unbound, BIND and dnsmasq are now
+  version- and CVE-checked.
+- **`vulnscan --doctor`** (menu option 4 in the portable runner): tests every live data source and that
+  its answers still parse.
+- **Data health warnings** in the console, HTML / Markdown reports and the GUI when a source was stale or
+  unreachable during a scan, so outdated results are never silent.
+- **Offline test suite** (`py -m unittest discover -s tests`) and **GitHub Actions**: CI on Windows / Linux /
+  macOS for Python 3.10-3.14, automatic exe + pyz builds and release on every version tag, and a weekly
+  data-source health check that opens an issue if a source breaks (and closes it when it recovers).
+
+### Changed
+- Every download is retried with backoff, checked for the expected format before it replaces the cached
+  copy, and falls back to the last good copy on any error (including an API that moved).
+- CISA KEV falls back to CISA's GitHub mirror; endoflife.date falls back to its v1 API.
+- A rejected or revoked NVD API key no longer breaks CVE lookups: VulnScan continues without it and says so.
+- An error in one scan stage (discovery, UDP, OS, risks, CVEs, history) is reported and skipped instead of
+  ending the scan.
+
 ## 1.1.0 (2026-12-20)
 
 ### Added

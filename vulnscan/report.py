@@ -198,9 +198,10 @@ def print_console(hosts: list[HostResult], max_cves: int = 5, show_banners: bool
                 for cve in shown:
                     score = f"{cve.score:>4}" if cve.score is not None else " n/a"
                     tag = c(" [KEV" + (", ransomware" if cve.kev_ransomware else "") + "]", "magenta") if cve.kev else ""
+                    ep = _pad(epss_text(cve), 9, "red" if (cve.epss or 0) >= 0.1 else "grey")
                     desc = cve.description.replace("\n", " ")
-                    desc = desc if len(desc) <= 90 else desc[:87] + "..."
-                    print(f"      {cve.id:<16} {score} " + _pad(cve.severity, 9, SEV_COLOR.get(cve.severity)) + tag + f" {desc}")
+                    desc = desc if len(desc) <= 80 else desc[:77] + "..."
+                    print(f"      {cve.id:<16} {score} " + _pad(cve.severity, 9, SEV_COLOR.get(cve.severity)) + ep + tag + f" {desc}")
     if quiet_devices:
         print(c(f"\nOther devices ({len(quiet_devices)}, no open ports among those scanned)", "bold"))
         print(c(f"  {'ADDRESS':<17}{'MAC':<19}{'MAKER':<30}{'NAME':<24}LIKELY", "bold"))
@@ -225,6 +226,37 @@ def _print_summary(hosts: list[HostResult]) -> None:
           + c(f"{s['critical']} critical", "bred" if s['critical'] else "green") + " / "
           + c(f"{s['high']} high", "red" if s['high'] else "green")
           + " CVE matches, " + c(f"{s['kev']} in CISA KEV", "magenta" if s['kev'] else "green"))
+
+
+def epss_text(cve) -> str:
+    """'EPSS 97%': chance this CVE is exploited in the wild in the next 30 days (FIRST.org)."""
+    if cve.epss is None:
+        return ""
+    pct = cve.epss * 100
+    return f"EPSS {pct:.0f}%" if pct >= 1 else f"EPSS {pct:.1f}%" if pct >= 0.1 else "EPSS <0.1%"
+
+
+def health_lines(problems: dict, warnings: list[str] | None = None) -> list[str]:
+    """Plain-language warnings about data sources that were stale / unreachable during this scan."""
+    out = []
+    for name, h in sorted((problems or {}).items()):
+        if h["state"] == "stale":
+            age = f"{h['age_days']:.0f} day(s) old" if h.get("age_days") is not None else "old"
+            out.append(f"{name}: couldn't refresh, used saved data ({age}). Results may miss the newest issues. "
+                       f"Reason: {h['error']}")
+        else:
+            out.append(f"{name}: unreachable and no saved copy - related checks were skipped. Reason: {h['error']}")
+    return out + list(warnings or [])
+
+
+def print_health(problems: dict, warnings: list[str] | None = None) -> None:
+    lines = health_lines(problems, warnings)
+    if not lines:
+        return
+    print(c("\nData / health warnings", "bold"))
+    for line in lines:
+        print("  " + c("! ", "yellow") + line)
+    print(c("  Run 'vulnscan --doctor' to test every data source.", "grey"))
 
 
 CHANGE_COLOR = {"HIGH": "red", "MEDIUM": "yellow", "LOW": "cyan", "INFO": "grey"}
@@ -266,8 +298,13 @@ def priorities(hosts: list[HostResult]) -> list[tuple[int, str, str]]:
         for p in h.ports:
             for sw in p.software:
                 where = f"{name}:{p.port}"
+                likely = [x for x in sw.cves if (x.epss or 0) >= 0.1]
                 if sw.kev_count():
                     out.append((1, "CRITICAL", where, f"{sw.label()} has {sw.kev_count()} actively exploited CVE(s) (CISA KEV)"))
+                elif likely:
+                    top = max(likely, key=lambda x: x.epss)
+                    out.append((2, "HIGH", where, f"{sw.label()}: {len(likely)} CVE(s) likely to be exploited soon "
+                                                  f"({top.id}, {epss_text(top)})"))
                 elif sw.severity_counts()["CRITICAL"]:
                     out.append((2, "HIGH", where, f"{sw.label()} has {sw.severity_counts()['CRITICAL']} critical CVE(s)"))
                 if sw.status == "EOL":
@@ -286,6 +323,9 @@ def render_markdown(hosts: list[HostResult], meta: dict) -> str:
           f"**{s['devices']} devices, {s['open_ports']} open ports, {s['threats']} threat indicator(s), "
           f"{s['risk_total']} risky service finding(s), {s['outdated']} outdated, "
           f"{s['critical']} critical CVEs, {s['kev']} known-exploited.**", ""]
+    hl = health_lines(meta.get("data_health"), meta.get("warnings"))
+    if hl:
+        md += ["> **Data warnings**", ">"] + [f"> - {x}" for x in hl] + [""]
     pri = priorities(hosts)
     md += ["## Fix first", ""]
     if pri:
@@ -369,6 +409,10 @@ def render_html(hosts: list[HostResult], meta: dict) -> str:
            f"targets: {e(', '.join(meta.get('targets', [])))} &middot; engine: {e(meta.get('engine', ''))}</div>"]
     if not hosts:
         out.append("<p>No devices or open ports found.</p>")
+    hl = health_lines(meta.get("data_health"), meta.get("warnings"))
+    if hl:
+        out.append("<div class='host' style='border-color:#ca8a04'><h2>Data warnings</h2>"
+                   + "".join(f"<div class='risk r-MEDIUM'>{e(x)}</div>" for x in hl) + "</div>")
     ch = meta.get("changes")
     if ch and ch.get("previous"):
         items = "".join(f"<div class='risk r-{'INFO' if x['severity'] == 'INFO' else x['severity']}'>{e(x['text'])}</div>"
@@ -406,6 +450,7 @@ def render_html(hosts: list[HostResult], meta: dict) -> str:
                 if sw.cves:
                     rows_html = "".join(
                         f"<tr><td><a href='{c_.url}'>{c_.id}</a></td><td class='{c_.severity}'>{c_.score if c_.score is not None else 'n/a'} {c_.severity}</td>"
+                        f"<td class='muted' title='Chance of exploitation in the next 30 days (FIRST EPSS)'>{e(epss_text(c_))}</td>"
                         f"<td>{_KEV_PILL if c_.kev else ''}{e(c_.description[:300])}</td></tr>"
                         for c_ in sw.cves)
                     cve_html = f"<details><summary>{e(cv)}</summary><table class='cves'>{rows_html}</table></details>"

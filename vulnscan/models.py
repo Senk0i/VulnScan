@@ -15,6 +15,8 @@ class CVE:
     description: str
     kev: bool = False              # listed in CISA Known Exploited Vulnerabilities
     kev_ransomware: bool = False   # KEV says it is used in ransomware campaigns
+    epss: float | None = None      # FIRST EPSS: probability (0-1) of exploitation in the next 30 days
+    epss_percentile: float | None = None
 
     @property
     def url(self) -> str:
@@ -50,6 +52,9 @@ class Software:
 
     def kev_count(self) -> int:
         return sum(1 for c in self.cves if c.kev)
+
+    def max_epss(self) -> float:
+        return max((c.epss or 0.0 for c in self.cves), default=0.0)
 
     def max_score(self) -> float:
         return max((c.score or 0.0 for c in self.cves), default=0.0)

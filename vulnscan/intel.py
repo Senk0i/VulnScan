@@ -41,6 +41,20 @@ FEEDS = [
 _IP = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3}){3})")
 
 
+def _looks_like_feed(text: str) -> bool:
+    """At least a few IP lines and not an HTML error page."""
+    if text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        return False
+    return sum(1 for line in text.splitlines()[:2000] if _IP.match(line)) >= 5
+
+
+def _looks_like_json_list(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), list)
+    except ValueError:
+        return False
+
+
 class Intel:
     def __init__(self, offline: bool = False):
         self.offline = offline
@@ -55,7 +69,8 @@ class Intel:
         self._done = True
         for name, url, kind, sev, label in FEEDS:
             try:
-                text = fetch_text(url, ttl=TTL, offline=self.offline)
+                text = fetch_text(url, ttl=TTL, offline=self.offline, source=name,
+                                  validate=_looks_like_feed if kind != "feodo" else _looks_like_json_list)
             except FetchError as e:
                 self.errors.append(f"{name}: {e}")
                 continue

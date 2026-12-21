@@ -137,6 +137,7 @@ table.cves td.id{white-space:nowrap;font:12.5px var(--mono)}
 table.cves td.sc{white-space:nowrap;width:110px}
 .score{font:700 13px var(--mono);display:inline-block;width:34px}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;margin-right:5px;background:rgba(192,132,252,.18);color:var(--kev)}
+.tag.ep{background:rgba(148,163,184,.14);color:var(--dim)}
 .tag.rw{background:rgba(244,63,94,.18);color:#fb7185}
 .desc{color:#c3cde2}
 .more{margin-top:8px}
@@ -593,6 +594,9 @@ function renderResults(job) {
       ${tile(s.critical, "critical CVEs", "crit")}
       ${tile(s.kev, "actively exploited", "kev")}
     </div>`;
+  if (res.health_lines && res.health_lines.length)
+    h += `<section class="card host"><header><h3>Data warnings</h3><span class="cnt">run --doctor to test sources</span></header>
+      <div class="risks">${res.health_lines.map(x => `<div class="chk warn">${esc(x)}</div>`).join("")}</div></section>`;
   h += changesHtml(res.changes);
   if (!res.hosts.length) {
     h += `<div class="card empty"><h3>No devices or open ports found</h3><div>The host may be down, firewalled, or not listening on the scanned ports.</div></div>`;
@@ -724,7 +728,8 @@ function detailHtml(p, sw) {
         .concat(SEVS.filter(s => c[s]).map(s => `<button type="button" data-v="${s}">${s[0] + s.slice(1).toLowerCase()} ${c[s]}</button>`));
       h += `<div class="cvehead">CVEs <div class="seg">${filt.join("")}</div></div><table class="cves">`;
       sw.cves.forEach((v, i) => {
-        const tags = (v.kev ? `<span class="tag" title="Listed in CISA Known Exploited Vulnerabilities">EXPLOITED</span>` : "") + (v.kev_ransomware ? `<span class="tag rw">RANSOMWARE</span>` : "");
+        const ep = v.epss == null ? "" : `<span class="tag${v.epss >= 0.1 ? " rw" : " ep"}" title="EPSS: chance of exploitation in the wild in the next 30 days (FIRST.org)">EPSS ${v.epss >= 0.01 ? Math.round(v.epss * 100) : (v.epss * 100).toFixed(1)}%</span>`;
+        const tags = (v.kev ? `<span class="tag" title="Listed in CISA Known Exploited Vulnerabilities">EXPLOITED</span>` : "") + (v.kev_ransomware ? `<span class="tag rw">RANSOMWARE</span>` : "") + ep;
         h += `<tr data-sev="${esc(v.severity)}" data-kev="${v.kev ? 1 : 0}" ${i >= 10 ? 'style="display:none"' : ""}>
           <td class="id"><a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">${esc(v.id)}</a><div style="color:var(--dim)">${esc(v.published || "")}</div></td>
           <td class="sc"><span class="score" style="color:var(--${{CRITICAL:"crit",HIGH:"high",MEDIUM:"med",LOW:"low"}[v.severity] || "dim"})">${v.score ?? "n/a"}</span><span class="c c-${esc(v.severity)}">${esc(v.severity.toLowerCase())}</span></td>

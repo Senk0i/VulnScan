@@ -123,6 +123,7 @@ def menu() -> int:
         print("   [1] Audit this device  (OS, patches, apps + CVEs, settings)")
         print("   [2] Scan a network (discovery, quick, basic, threat hunt, full)")
         print("   [3] Open the browser interface")
+        print("   [4] Check data sources (CVE, exploit and version feeds)")
         if not admin:
             print("   [A] Restart as administrator for a full audit")
         print("   [Q] Quit")
@@ -134,6 +135,8 @@ def menu() -> int:
                 run_scan()
             elif choice == "3":
                 cli_main(["gui"])
+            elif choice == "4":
+                cli_main(["--doctor"])
             elif choice == "a" and not admin:
                 if _relaunch_as_admin():
                     return 0

@@ -1,0 +1,112 @@
+# Push a tag like v1.2.0 and this builds VulnScan.exe (Windows) and vulnscan.pyz (any OS with Python),
+# writes SHA256SUMS.txt, and publishes a GitHub Release with the matching CHANGELOG section as notes.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v1.2.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -s tests
+
+  exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build VulnScan.exe
+        shell: pwsh
+        run: |
+          python -m pip install --quiet "pyinstaller>=6.11,<7"
+          python -m PyInstaller --noconfirm --clean --onefile --console --name VulnScan `
+            --add-data "vulnscan\web_ui.html;vulnscan" --distpath dist --workpath build portable.py
+          dist\VulnScan.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/VulnScan.exe
+
+  pyz:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"       # build with the oldest supported version
+      - name: Build vulnscan.pyz
+        run: |
+          mkdir -p stage dist
+          cp -r vulnscan portable.py stage/
+          find stage -name __pycache__ -prune -exec rm -rf {} +
+          python -m zipapp stage -m "portable:run" -o dist/vulnscan.pyz -p "/usr/bin/env python3"
+          python dist/vulnscan.pyz --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pyz
+          path: dist/vulnscan.pyz
+
+  publish:
+    needs: [exe, pyz]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd out
+          sha256sum VulnScan.exe vulnscan.pyz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ver="${TAG#v}"
+          # notes = this version's CHANGELOG section + checksums
+          awk -v v="$ver" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / && f {exit} f' ../CHANGELOG.md > notes.md
+          {
+            echo
+            echo "### Downloads"
+            echo "- **VulnScan.exe**: Windows, no install needed. Double-click for the menu."
+            echo "- **vulnscan.pyz**: Linux / macOS / Windows with Python 3.10+: \`python3 vulnscan.pyz\`"
+            echo
+            echo "SHA-256:"
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" VulnScan.exe vulnscan.pyz SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" VulnScan.exe vulnscan.pyz SHA256SUMS.txt --title "VulnScan $ver" --notes-file notes.md
+          fi

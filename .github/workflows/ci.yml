@@ -1,0 +1,36 @@
+# Runs on every push / pull request: offline unit tests and smoke tests on Windows, Linux and macOS
+# across every supported Python version. No network access to data sources needed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - name: Byte-compile everything (catches syntax that needs a newer Python)
+        run: python -m compileall -q vulnscan portable.py tests
+      - name: Offline unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke test the CLI
+        run: |
+          python -m vulnscan --version
+          python -m vulnscan --list-templates
+          python -m vulnscan 127.0.0.1 -T quick -p 1-30 --offline --no-history --no-color

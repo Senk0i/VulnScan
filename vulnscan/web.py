@@ -23,8 +23,8 @@ from urllib.parse import parse_qs, urlparse
 
 import socket
 
-from . import (__version__, audit_report, discovery, history, intel, local_audit, nmap_backend, osfp, report, risks,
-               scanner, templates)
+from . import (__version__, audit_report, cache, discovery, history, intel, local_audit, nmap_backend, osfp, report,
+               risks, scanner, templates, udp)
 from .analysis import Cancelled, analyze
 from .cache import CACHE_DIR
 from .cve import CveLookup
@@ -172,6 +172,7 @@ def run_job(job: Job) -> None:
     if job.params.get("kind") == "audit":
         return run_audit_job(job)
     p = job.params
+    cache.reset_health()
     try:
         job.progress("resolve", 0, 1, p["target"])
         targets = expand_targets([t for t in p["target"].replace(",", " ").split() if t])
@@ -210,28 +211,50 @@ def run_job(job: Job) -> None:
         if job.cancel.is_set():
             raise Cancelled()
 
-        hosts = discovery.discover(hosts, targets, on_progress=job.progress)
+        warnings: list[str] = []
+
+        def stage(name, fn, *a, **kw):
+            """Optional steps must never take the whole scan down: warn and carry on."""
+            try:
+                return fn(*a, **kw)
+            except (Cancelled, asyncio.CancelledError):
+                raise
+            except Exception as e:  # noqa: BLE001
+                if job.cancel.is_set():
+                    raise Cancelled() from e
+                warnings.append(f"{name} step failed and was skipped ({type(e).__name__}: {e})")
+                return None
+
+        hosts = stage("Device discovery", discovery.discover, hosts, targets, on_progress=job.progress) or hosts
         if job.cancel.is_set():
             raise Cancelled()
+        if tpl.udp:
+            stage("UDP checks", udp.assess, hosts, extra_ips=[t.ip for t in targets] if len(targets) <= 16 else [],
+                  on_progress=job.progress)
         checker = VersionChecker()
         job.progress("os", 0, len(hosts), "Fingerprinting operating systems")
         if tpl.os:
-            osfp.fingerprint_hosts(hosts, checker, nmap_os, timeout=p["timeout"])
+            stage("OS fingerprinting", osfp.fingerprint_hosts, hosts, checker, nmap_os, timeout=p["timeout"])
         if job.cancel.is_set():
             raise Cancelled()
         if tpl.risks:
-            risks.assess(hosts, p["timeout"], on_progress=job.progress, intel=intel.Intel())
+            stage("Risk checks", risks.assess, hosts, p["timeout"], on_progress=job.progress, intel=intel.Intel())
         cves = None
         if p["cve"]:
             cves = CveLookup(api_key=nvd_key(), quiet=True,
                              on_wait=lambda s: job.progress("analyze", job.done, job.total,
                                                             f"NVD rate limit - waiting {s:.0f}s"))
-        analyze(hosts, checker, cves, quiet=True, on_progress=job.progress,
-                should_stop=job.cancel.is_set)
+        stage("Version / CVE analysis", analyze, hosts, checker, cves, quiet=True, on_progress=job.progress,
+              should_stop=job.cancel.is_set)
+        if cves is not None and cves.key_problem:
+            warnings.append(cves.key_problem)
+        cache.save_health()
         meta = {"targets": [p["target"]], "ports": p["ports"], "engine": engine, "template": tpl.id,
-                "summary": report.summary(hosts)}
-        meta["changes"] = history.record(p["target"].replace(",", " ").split(), tpl.id, p["ports"], hosts,
-                                         meta["summary"])
+                "summary": report.summary(hosts), "data_health": cache.health_problems(),
+                "warnings": warnings}
+        meta["health_lines"] = report.health_lines(meta["data_health"], warnings)
+        meta["changes"] = stage("Scan history", history.record, p["target"].replace(",", " ").split(), tpl.id,
+                                p["ports"], hosts, meta["summary"], udp=tpl.udp)
         result = report.to_dict(hosts, meta)
         with job.lock:
             job.hosts, job.result, job.state = hosts, result, "done"

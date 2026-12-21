@@ -43,7 +43,7 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --console --name VulnScan `
             --add-data "vulnscan\web_ui.html;vulnscan" --distpath dist --workpath build portable.py
           dist\VulnScan.exe --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: exe
           path: dist/VulnScan.exe
@@ -65,7 +65,7 @@ jobs:
           find stage -name __pycache__ -prune -exec rm -rf {} +
           python -m zipapp stage -m "portable:run" -o dist/vulnscan.pyz -p "/usr/bin/env python3"
           python dist/vulnscan.pyz --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pyz
           path: dist/vulnscan.pyz

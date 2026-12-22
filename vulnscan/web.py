@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 import socket
 
-from . import (__version__, audit_report, cache, discovery, history, intel, local_audit, nmap_backend, osfp, report,
+from . import (__version__, audit_report, cache, ctf, discovery, history, intel, local_audit, nmap_backend, osfp, report,
                risks, scanner, templates, udp)
 from .analysis import Cancelled, analyze
 from .cache import CACHE_DIR
@@ -182,6 +182,8 @@ def run_job(job: Job) -> None:
             raise ValueError(f"{len(targets)} hosts is too many for one scan (max {MAX_GUI_HOSTS})")
         ports = parse_ports(p["ports"])
         tpl = templates.get(p.get("template"))
+        if tpl.ctf:
+            ctf.check_targets(targets)
         engine = p["engine"]
         if engine == "auto":
             engine = "nmap" if nmap_backend.nmap_path() else "native"
@@ -190,6 +192,7 @@ def run_job(job: Job) -> None:
         job.engine = engine
 
         nmap_os: dict = {}
+        nse: dict = {}
         if engine == "nmap":
             job.progress("nmap", 0, 0, f"nmap -sV on {len(targets)} host(s), {len(ports)} port(s)")
 
@@ -198,14 +201,19 @@ def run_job(job: Job) -> None:
                 if job.cancel.is_set():
                     proc.kill()
 
-            hosts = nmap_backend.scan(targets, ports, on_start=keep, os_out=nmap_os)
-            scanner.collapse_tarpits(hosts, len(ports))
+            if tpl.two_phase:
+                hosts = nmap_backend.scan_two_phase(targets, ports, on_start=keep, os_out=nmap_os, script_out=nse,
+                                                    scripts=ctf.NSE_SCRIPTS if tpl.ctf else None,
+                                                    on_phase=lambda m: job.progress("nmap", 0, 0, m))
+            else:
+                hosts = nmap_backend.scan(targets, ports, on_start=keep, os_out=nmap_os)
+                scanner.collapse_tarpits(hosts, len(ports))
         else:
             async def main():
                 job.loop, job.task = asyncio.get_running_loop(), asyncio.current_task()
                 if job.cancel.is_set():
                     raise asyncio.CancelledError()
-                return await scanner.scan(targets, ports, p["timeout"], 400, quiet=True,
+                return await scanner.scan(targets, ports, p["timeout"], 1000 if tpl.two_phase else 400, quiet=True,
                                           on_progress=job.progress, deep=tpl.fingerprint)
             hosts = asyncio.run(main())
         if job.cancel.is_set():
@@ -225,7 +233,8 @@ def run_job(job: Job) -> None:
                 warnings.append(f"{name} step failed and was skipped ({type(e).__name__}: {e})")
                 return None
 
-        hosts = stage("Device discovery", discovery.discover, hosts, targets, on_progress=job.progress) or hosts
+        if tpl.discovery:
+            hosts = stage("Device discovery", discovery.discover, hosts, targets, on_progress=job.progress) or hosts
         if job.cancel.is_set():
             raise Cancelled()
         if tpl.udp:
@@ -246,6 +255,10 @@ def run_job(job: Job) -> None:
                                                             f"NVD rate limit - waiting {s:.0f}s"))
         stage("Version / CVE analysis", analyze, hosts, checker, cves, quiet=True, on_progress=job.progress,
               should_stop=job.cancel.is_set)
+        if tpl.ctf:
+            if job.cancel.is_set():
+                raise Cancelled()
+            stage("CTF enumeration", ctf.assess, hosts, targets, nse, p["timeout"], on_progress=job.progress)
         if cves is not None and cves.key_problem:
             warnings.append(cves.key_problem)
         cache.save_health()
@@ -253,8 +266,9 @@ def run_job(job: Job) -> None:
                 "summary": report.summary(hosts), "data_health": cache.health_problems(),
                 "warnings": warnings}
         meta["health_lines"] = report.health_lines(meta["data_health"], warnings)
-        meta["changes"] = stage("Scan history", history.record, p["target"].replace(",", " ").split(), tpl.id,
-                                p["ports"], hosts, meta["summary"], udp=tpl.udp)
+        if tpl.history:
+            meta["changes"] = stage("Scan history", history.record, p["target"].replace(",", " ").split(), tpl.id,
+                                    p["ports"], hosts, meta["summary"], udp=tpl.udp)
         result = report.to_dict(hosts, meta)
         with job.lock:
             job.hosts, job.result, job.state = hosts, result, "done"

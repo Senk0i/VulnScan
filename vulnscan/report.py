@@ -117,7 +117,7 @@ def summary(hosts: list[HostResult]) -> dict:
     for h in hosts:
         hr = h.all_risks()
         for r in hr:
-            rk[r.severity] += 1
+            rk[r.severity] += r.category != "ctf"
             threats += r.category == "threat" and r.severity != "INFO"
         threat_hosts += any(r.category == "threat" and r.severity != "INFO" for r in hr)
     return {"devices": len(hosts), "hosts": sum(1 for h in hosts if h.ports),
@@ -171,6 +171,11 @@ def print_console(hosts: list[HostResult], max_cves: int = 5, show_banners: bool
             print(c("\n  Findings", "bold"))
         for r in risks:
             where = f"[{r.port}/tcp] " if r.port else "[host] "
+            if r.category == "ctf":
+                print(f"  {where}" + c(f"LEAD     {r.title}", "bred" if r.severity == "HIGH" else "cyan"))
+                for line in r.detail.splitlines():
+                    print(c(f"           {line}", "grey"))
+                continue
             tag = c("THREAT ", "magenta") if r.category == "threat" else ""
             print(f"  {where}" + tag + c(f"{r.severity:<8} {r.title}", RISK_COLOR[r.severity]))
             if r.severity != "INFO":
@@ -202,6 +207,11 @@ def print_console(hosts: list[HostResult], max_cves: int = 5, show_banners: bool
                     desc = cve.description.replace("\n", " ")
                     desc = desc if len(desc) <= 80 else desc[:77] + "..."
                     print(f"      {cve.id:<16} {score} " + _pad(cve.severity, 9, SEV_COLOR.get(cve.severity)) + ep + tag + f" {desc}")
+        if host.next_steps:
+            print(c("\n  Suggested next steps", "bold"))
+            for s in host.next_steps:
+                print(f"  {'[' + str(s['port']) + '] ' if s['port'] else ''}{s['why']}")
+                print(c(f"      {s['cmd']}", "cyan"))
     if quiet_devices:
         print(c(f"\nOther devices ({len(quiet_devices)}, no open ports among those scanned)", "bold"))
         print(c(f"  {'ADDRESS':<17}{'MAC':<19}{'MAKER':<30}{'NAME':<24}LIKELY", "bold"))
@@ -288,7 +298,7 @@ def priorities(hosts: list[HostResult]) -> list[tuple[int, str, str]]:
         label = h.display_name() or h.model or ("" if h.random_mac else h.vendor)
         name = h.ip + (f" ({label})" if label and label != h.ip else "")
         for r in h.all_risks():
-            if r.severity in ("INFO", "LOW") and r.category != "threat":
+            if r.category == "ctf" or (r.severity in ("INFO", "LOW") and r.category != "threat"):
                 continue
             rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 4, "LOW": 6, "INFO": 7}[r.severity]
             if r.category == "threat":
@@ -356,9 +366,18 @@ def render_markdown(hosts: list[HostResult], meta: dict) -> str:
                                   f"{cve_summary(sw)[0]} |")
             md.append("")
         for r in h.all_risks():
+            if r.category == "ctf":
+                md.append(f"- **LEAD** {'port ' + str(r.port) + ': ' if r.port else ''}{r.title}")
+                if r.detail:
+                    md += [""] + ["      " + line for line in r.detail.splitlines()] + [""]
+                continue
             md.append(f"- **{'THREAT ' if r.category == 'threat' else ''}{r.severity}** "
                       f"{'port ' + str(r.port) + ': ' if r.port else ''}{r.title}. {r.detail}"
                       + (f" *Fix: {r.fix}*" if r.fix else ""))
+        if h.next_steps:
+            md += ["", "#### Suggested next steps", ""]
+            for s in h.next_steps:
+                md += [f"- {'Port ' + str(s['port']) + ': ' if s['port'] else ''}{s['why']}", "", f"      {s['cmd']}", ""]
         md.append("")
     quiet = [h for h in hosts if not h.ports and not h.risks]
     if quiet:
@@ -387,6 +406,7 @@ th{background:#f0f2f5}.pill{display:inline-block;padding:.05rem .5rem;border-rad
 .LATEST,.SUPPORTED{background:#ddf4e4;color:#17663a}.OUTDATED{background:#fff1cc;color:#7a5600}.EOL{background:#fbdada;color:#9b1c1c}.UNKNOWN{background:#eceef2;color:#555}
 .CRITICAL{color:#9b1c1c;font-weight:700}.HIGH{color:#c2410c;font-weight:600}.MEDIUM{color:#a16207}.LOW{color:#0e7490}
 .kev{background:#f3e8ff;color:#6b21a8}details{margin:.3rem 0}summary{cursor:pointer}.note{color:#7a5600;font-size:.85rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f2f5;padding:.35rem .6rem;border-radius:6px;margin:.25rem 0;font-size:.85rem}
 .cves td{font-size:.85rem}.muted{color:#778}
 .risk{border-left:4px solid #999;background:#fafbfc;padding:.45rem .7rem;margin:.4rem 0;font-size:.9rem}
 .r-CRITICAL{border-color:#9b1c1c}.r-HIGH{border-color:#c2410c}.r-MEDIUM{border-color:#ca8a04}.r-LOW{border-color:#0e7490}.r-INFO{border-color:#bbb}
@@ -430,8 +450,16 @@ def render_html(hosts: list[HostResult], meta: dict) -> str:
             os_html = f"<p class='muted'>Device: {e(device_line(h))}</p>" + os_html
         for r in h.all_risks():
             where = f"Port {r.port}: " if r.port else ""
+            if r.category == "ctf":
+                os_html += (f"<div class='risk r-{r.severity}'><b>LEAD</b> {e(where + r.title)}"
+                            + (f"<pre>{e(r.detail)}</pre>" if r.detail else "") + "</div>")
+                continue
             os_html += (f"<div class='risk r-{r.severity}'><b>{'THREAT ' if r.category == 'threat' else ''}{r.severity}</b> {e(where + r.title)}"
                         f"<div class='muted'>{e(r.detail)}</div>" + (f"<div><b>Fix:</b> {e(r.fix)}</div>" if r.fix else "") + "</div>")
+        if h.next_steps:
+            os_html += "<details open><summary><b>Suggested next steps</b></summary>" + "".join(
+                f"<div class='muted'>{'Port ' + str(s['port']) + ': ' if s['port'] else ''}{e(s['why'])}</div>"
+                f"<pre>{e(s['cmd'])}</pre>" for s in h.next_steps) + "</details>"
         if not h.ports:
             out.append(f"<div class='host'><h2>{e(title)}</h2>{os_html}</div>")
             continue

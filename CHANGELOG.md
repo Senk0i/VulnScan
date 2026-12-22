@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0 (2026-12-22)
+
+### Added
+- **CTF template** (`-T ctf`, GUI card, portable menu) for Hack The Box, TryHackMe and similar boxes. Sweeps all
+  65,535 TCP ports, then identifies only the open ones. Reports leads: common web paths, `robots.txt`, HTML
+  comments, login and upload forms, exposed `.git` / `.env`, hostnames for the hosts file, flag-shaped strings
+  and, with nmap, anonymous FTP listings, SMB shares, NFS exports and LDAP info. Ends with suggested next
+  commands per service. Nothing is exploited or brute-forced, and the commands are never run for you.
+
+### Fixed
+- The built-in scanner stays under the system's open-socket limit, so low limits (macOS defaults to 256) no
+  longer make open ports look closed.
+
 ## 1.2.0 (2026-12-20)
 
 Self-maintaining release: VulnScan keeps finding new CVEs on its own, and degrades gracefully (with a

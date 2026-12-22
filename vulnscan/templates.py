@@ -22,6 +22,9 @@ class Template:
     os: bool = True
     udp: bool = True         # targeted UDP checks (DNS, SNMP, NTP, IPMI, TFTP, memcached)
     engine: str = "auto"     # auto | native | nmap
+    two_phase: bool = False  # sweep ports first, then identify services only on the open ones
+    ctf: bool = False        # web / share enumeration and suggested next steps (ctf.py)
+    history: bool = True     # save to scan history and compare with the last scan
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -48,6 +51,10 @@ TEMPLATES: list[Template] = [
              "Every TCP port (1-65535) with version detection, CVEs and all checks. Thorough but slow - best "
              "for one or a few hosts.",
              "5-20 min per host", "all", engine="auto"),
+    Template("ctf", "CTF box",
+             "For Hack The Box, TryHackMe and similar: every TCP port, versions and CVEs, web paths, robots.txt, "
+             "page comments, hostnames, anonymous shares, possible flags, and suggested next commands. Aim it at one box.",
+             "2-5 min per box", "all", discovery=False, two_phase=True, ctf=True, history=False),
 ]
 BY_ID = {t.id: t for t in TEMPLATES}
 DEFAULT = "basic"

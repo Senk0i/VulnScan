@@ -137,6 +137,7 @@ table.cves td.id{white-space:nowrap;font:12.5px var(--mono)}
 table.cves td.sc{white-space:nowrap;width:110px}
 .score{font:700 13px var(--mono);display:inline-block;width:34px}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;margin-right:5px;background:rgba(192,132,252,.18);color:var(--kev)}
+pre.lead{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;margin:6px 0 0;font:12px/1.5 var(--mono);color:var(--text)}
 .tag.ep{background:rgba(148,163,184,.14);color:var(--dim)}
 .tag.rw{background:rgba(244,63,94,.18);color:#fb7185}
 .desc{color:#c3cde2}
@@ -621,6 +622,8 @@ function renderResults(job) {
     h += `<section class="card host"><header><h3>${esc(title)}</h3>${title !== host.ip ? `<span class="ip">${esc(host.ip)}</span>` : ""}
       <span class="cnt">${host.ports.length} open port${host.ports.length === 1 ? "" : "s"}</span></header>${deviceHtml(host)}${osHtml(host.os)}`;
     if (hrisks.length) h += `<div class="risks">${hrisks.map(riskHtml).join("")}</div>`;
+    if ((host.next_steps || []).length) h += `<div class="risks"><div class="chk INFO"><h4>Suggested next steps<span class="cat">not run for you</span></h4>${host.next_steps.map(s =>
+      `<p>${s.port ? `Port ${esc(String(s.port))}: ` : ""}${esc(s.why)}</p><pre class="lead">${esc(s.cmd)}</pre>`).join("")}</div></div>`;
     if (!rows.length && host.ports.length) h += `<div class="row" style="cursor:default;color:var(--dim)">No outdated or vulnerable software on this host.</div>`;
     for (const x of rows) h += rowHtml(x, openRows.includes(x.k));
     h += `</section>`;
@@ -647,6 +650,7 @@ function allRisks(host) {
 }
 function riskHtml(x) {
   const cls = { CRITICAL: "FAIL", HIGH: "FAIL", MEDIUM: "WARN", LOW: "WARN", INFO: "INFO" }[x.severity];
+  if (x.category === "ctf") return `<div class="chk ${x.severity === "HIGH" ? "FAIL" : "INFO"}"><h4><span class="sp THREAT">LEAD</span>${esc(x.title)}<span class="cat">${x.port ? "port " + x.port : "box"}</span></h4>${x.detail ? `<pre class="lead">${esc(x.detail)}</pre>` : ""}</div>`;
   const threat = x.category === "threat" ? `<span class="sp THREAT">THREAT</span>` : "";
   return `<div class="chk ${cls}${threat ? " threat" : ""}"><h4>${threat}<span class="sp ${cls}">${esc(x.severity)}</span>${esc(x.title)}<span class="cat">${x.port ? "port " + x.port : "device"}</span></h4>
     ${x.detail && x.severity !== "INFO" ? `<p>${esc(x.detail)}</p>` : ""}${x.fix && x.severity !== "INFO" ? `<p class="fix"><b>Fix:</b> ${esc(x.fix)}</p>` : ""}</div>`;

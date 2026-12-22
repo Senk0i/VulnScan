@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from . import __version__, cache, discovery, history, intel, nmap_backend, osfp, report, risks, scanner, templates, udp
+from . import __version__, cache, ctf, discovery, history, intel, nmap_backend, osfp, report, risks, scanner, templates, udp
 from .analysis import analyze, analyze_software
 from .cve import CveLookup
 from .fingerprints import make_software
@@ -24,6 +24,7 @@ EPILOG = """examples:
   py -m vulnscan 192.168.1.0/24 -T threat     (C2 / malware sweep; --list-templates for all)
   py -m vulnscan 192.168.1.0/24 --md report.md (Markdown, fix-first; each run shows what changed)
   py -m vulnscan --lookup openssh 8.2p1        (no scan: just check a product/version)
+  py -m vulnscan 10.10.11.5 -T ctf --md box.md (CTF box: all ports, web enumeration, next steps)
   py -m vulnscan --doctor                      (test that every CVE / version data source still works)
 
 Only scan systems you own or have written permission to test.
@@ -36,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
                                 epilog=EPILOG)
     p.add_argument("targets", nargs="*", help="hostnames, IPs or CIDR ranges")
     p.add_argument("-T", "--template", metavar="NAME",
-                   help="scan template: discovery | quick | basic (default) | threat | full  (see --list-templates)")
+                   help="scan template: discovery | quick | basic (default) | threat | full | ctf  (see --list-templates)")
     p.add_argument("--list-templates", action="store_true", help="describe the scan templates and exit")
     p.add_argument("--doctor", action="store_true",
                    help="test every online data source (NVD, CISA KEV, EPSS, endoflife.date, feeds...) and exit")
@@ -181,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         targets = expand_targets(args.targets)
         ports = parse_ports(args.ports)
+        if tpl.ctf:
+            ctf.check_targets(targets)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -196,12 +199,19 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     nmap_os: dict = {}
+    nse: dict = {}      # nmap script results (CTF template)
     try:
-        if engine == "nmap":
+        if engine == "nmap" and tpl.two_phase:
+            say = (lambda m: None) if args.quiet else (lambda m: print(report.c(f"[nmap] {m}", "grey"), file=sys.stderr))
+            say(f"Sweeping {len(ports)} port(s)")
+            hosts = nmap_backend.scan_two_phase(targets, ports, os_out=nmap_os, on_phase=say, script_out=nse,
+                                                scripts=ctf.NSE_SCRIPTS if tpl.ctf else None)
+        elif engine == "nmap":
             hosts = nmap_backend.scan(targets, ports, os_out=nmap_os)
             scanner.collapse_tarpits(hosts, len(ports))
         else:
-            hosts = asyncio.run(scanner.scan(targets, ports, args.timeout, args.concurrency, args.quiet,
+            hosts = asyncio.run(scanner.scan(targets, ports, args.timeout,
+                                             max(args.concurrency, 1000) if tpl.two_phase else args.concurrency, args.quiet,
                                              deep=tpl.fingerprint))
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
@@ -242,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.quiet:
         sys.stderr.write("\r" + " " * 78 + "\r")
     stage("Version / CVE analysis", analyze, hosts, checker, cves, args.quiet)
+    if tpl.ctf:
+        stage("CTF enumeration", ctf.assess, hosts, targets, nse, args.timeout, on_progress=prog)
+        if not args.quiet:
+            sys.stderr.write("\r" + " " * 78 + "\r")
     if cves is not None and cves.key_problem:
         warnings.append(cves.key_problem)
     report.print_console(hosts, max_cves=args.max_cves, show_banners=args.banners)
@@ -252,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     meta = {"targets": args.targets, "ports": args.ports, "engine": engine, "template": tpl.id,
             "summary": report.summary(hosts), "data_health": cache.health_problems(), "warnings": warnings}
     report.print_health(meta["data_health"], warnings)
-    if not args.no_history:
+    if not args.no_history and tpl.history:
         meta["changes"] = stage("Scan history", history.record, args.targets, tpl.id, args.ports, hosts,
                                 meta["summary"], udp=not args.no_udp)
         report.print_changes(meta["changes"])

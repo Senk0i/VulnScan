@@ -72,7 +72,7 @@ class Risk:
     detail: str = ""
     fix: str = ""
     port: int | None = None         # None = host-level finding
-    category: str = "exposure"      # exposure (risky setup) | threat (sign of malware / C2 / compromise)
+    category: str = "exposure"      # exposure (risky setup) | threat (malware / C2 / compromise) | ctf (lead)
 
 
 @dataclass
@@ -122,6 +122,7 @@ class HostResult:
     is_self: bool = False           # the machine running the scan
     tarpit: bool = False            # answers on (almost) every port: firewall/honeypot - deep checks skipped
     risks: list[Risk] = field(default_factory=list)      # host-level findings
+    next_steps: list[dict] = field(default_factory=list)  # CTF template: {"port", "why", "cmd"} suggestions
 
     def all_risks(self) -> list[Risk]:
         return sorted(self.risks + [r for p in self.ports for r in p.risks], key=lambda r: RISK_ORDER.index(r.severity))

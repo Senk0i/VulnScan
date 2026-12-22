@@ -16,7 +16,7 @@ fingerprint database); otherwise a built-in asyncio scanner grabs banners and se
 
 > Only scan networks and devices you own or have written permission to test.
 
-**Current version: 1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
+**Current version: 1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Always up to date, even unmaintained
 
@@ -63,8 +63,23 @@ RustScan handing off to nmap.
 | `basic`: Basic network scan *(default)* | Common ports, versions, outdated software, CVEs, risky services, threats, OS | 1-3 min |
 | `threat`: Threat hunt / C2 sweep | Common ports + C2/backdoor/proxy/botnet ports, threat-intel checks, no CVEs | ~1 min |
 | `full`: Full vulnerability scan | All 65,535 TCP ports with every check. Best for one or a few hosts | 5-20 min / host |
+| `ctf`: CTF box | All TCP ports, versions, CVEs, web and share enumeration, suggested next commands | 2-5 min / box |
 
 `py -m vulnscan --list-templates` prints the list. Options like `-p` or `--no-cve` still override a template.
+
+### CTF template
+
+`py -m vulnscan 10.10.11.5 -T ctf --md box.md` does the routine first steps on a Hack The Box / TryHackMe style box:
+
+- **Ports:** sweeps all 65,535 TCP ports, then runs version detection only on the open ones.
+- **Web:** about 100 common paths (ignoring sites that answer 200 to everything), `robots.txt`, HTML comments,
+  login and upload forms, exposed `.git` / `.env`, and redirects to names like `box.htb`, which it follows.
+- **Shares and logins** (with nmap): anonymous FTP listing, SMB shares, NFS exports, LDAP, SSH login methods.
+- **Possible flags:** strings shaped like `flag{...}`, `HTB{...}`, `THM{...}` on the pages it reads.
+- **Next steps:** copy-paste commands for what it found (Kali tool names). VulnScan never runs them.
+
+It takes up to 8 targets and doesn't save to scan history, since lab IPs get reused. Check the event's rules
+first: some competitions don't allow automated scanners.
 
 ## Threat and C2 detection
 

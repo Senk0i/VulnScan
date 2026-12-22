@@ -33,25 +33,67 @@ def nmap_path() -> str | None:
     return None
 
 
-def scan(targets: list[Target], ports: list[int], timing: int = 4, on_start=None,
-         os_out: dict | None = None) -> list[HostResult]:
+def _run(cmd: list[str], on_start=None) -> ET.Element:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="replace", creationflags=flags)
+    if on_start:
+        on_start(proc)
+    stdout, stderr = proc.communicate()
+    if proc.returncode != 0 and not stdout.strip():
+        raise RuntimeError(f"nmap failed: {stderr.strip()[:300] or 'stopped'}")
+    try:
+        return ET.fromstring(stdout)
+    except ET.ParseError as e:      # killed half-way, or crashed
+        raise RuntimeError(f"nmap stopped early: {stderr.strip()[:300] or e}") from e
+
+
+def scan_two_phase(targets: list[Target], ports: list[int], on_start=None, os_out: dict | None = None,
+                   scripts: list[str] | None = None, script_out: dict | None = None,
+                   on_phase=None) -> list[HostResult]:
+    """Fast sweep of every port, then -sV (and scripts) only on the ports that are open."""
+    from .scanner import tarpit_limit, tarpit_risk
+    exe = nmap_path()
+    if not exe:
+        raise RuntimeError("nmap not found on PATH")
+    root = _run([exe, "-n", "-Pn", "--open", "-T4", "--min-rate", "1000", "-oX", "-", "-p", compress_ports(ports)]
+                + [t.ip for t in targets], on_start)
+    limit = tarpit_limit(len(ports))
+    found: dict[str, list[int]] = {}
+    for host in root.findall("host"):
+        addr = host.find("address[@addrtype='ipv4']")
+        if addr is None:
+            addr = host.find("address[@addrtype='ipv6']")
+        if addr is not None:
+            found[addr.get("addr")] = [int(p.get("portid")) for p in host.findall("ports/port")
+                                       if p.find("state") is not None and p.find("state").get("state") == "open"]
+    results = []
+    for t in targets:
+        open_ports = found.get(t.ip, [])
+        if limit and len(open_ports) >= limit:
+            results.append(HostResult(t.label, t.ip, tarpit=True, risks=[tarpit_risk(len(open_ports), len(ports))]))
+        elif open_ports:
+            if on_phase:
+                on_phase(f"Identifying {len(open_ports)} open port(s) on {t.label}")
+            results += scan([t], open_ports, on_start=on_start, os_out=os_out, scripts=scripts, script_out=script_out)
+    return results
+
+
+def scan(targets: list[Target], ports: list[int], timing: int = 4, on_start=None, os_out: dict | None = None,
+         scripts: list[str] | None = None, script_out: dict | None = None) -> list[HostResult]:
     """on_start(popen) receives the running nmap process (so a caller can kill it).
-    If os_out is a dict and we have admin rights, nmap -O runs and os_out[ip] = (name, accuracy)."""
+    If os_out is a dict and we have admin rights, nmap -O runs and os_out[ip] = (name, accuracy).
+    scripts: NSE script names to run; script_out[ip][(port or None, script)] = output text."""
     exe = nmap_path()
     if not exe:
         raise RuntimeError("nmap not found on PATH")
     cmd = [exe, "-sV", "-Pn", "--open", f"-T{timing}", "-oX", "-", "-p", compress_ports(ports)]
     if os_out is not None and _is_admin():
         cmd += ["-O", "--osscan-guess"]
+    if scripts:
+        cmd += ["--script", ",".join(scripts), "--script-timeout", "60s"]
     cmd += [t.hostname or t.ip for t in targets]
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
-    if on_start:
-        on_start(proc)
-    stdout, stderr = proc.communicate()
-    if proc.returncode != 0 and not stdout.strip():
-        raise RuntimeError(f"nmap failed: {stderr.strip()[:300] or 'stopped'}")
-    root = ET.fromstring(stdout)
+    root = _run(cmd, on_start)
     by_ip = {t.ip: t for t in targets}
     by_name = {t.hostname: t for t in targets if t.hostname}
 
@@ -67,6 +109,13 @@ def scan(targets: list[Target], ports: list[int], timing: int = 4, on_start=None
         match = host.find("os/osmatch")
         if os_out is not None and match is not None:
             os_out[ip] = (match.get("name", "?"), int(match.get("accuracy", "0") or 0))
+        if script_out is not None:
+            found = script_out.setdefault(ip, {})
+            for s in host.findall("hostscript/script"):
+                found[(None, s.get("id"))] = s.get("output") or ""
+            for port in host.findall("ports/port"):
+                for s in port.findall("script"):
+                    found[(int(port.get("portid")), s.get("id"))] = s.get("output") or ""
         for port in host.findall("ports/port"):
             state = port.find("state")
             if state is None or state.get("state") != "open":

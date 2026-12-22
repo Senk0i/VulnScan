@@ -191,6 +191,16 @@ def _progress(msg: str, quiet: bool):
         sys.stderr.flush()
 
 
+def _socket_limit() -> int:
+    """Sockets we may open at once. Past the OS limit every connect fails and open ports would look closed."""
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        return max(32, soft - 64) if soft > 0 else 4096
+    except (ImportError, OSError, ValueError):   # Windows
+        return 4096
+
+
 def quiet_resets() -> None:
     """Windows' proactor loop logs a traceback when a probed service resets the connection; ignore those."""
     loop = asyncio.get_running_loop()
@@ -212,6 +222,7 @@ async def scan(targets: list[Target], ports: list[int], timeout: float = 1.5, co
         else:
             _progress(f"[{stage}] {done_}/{total} {detail}", quiet)
 
+    concurrency = min(concurrency, _socket_limit())
     sem = asyncio.Semaphore(concurrency)
     pairs = [(t, p) for t in targets for p in ports]
     open_pairs: list[tuple[Target, int]] = []
